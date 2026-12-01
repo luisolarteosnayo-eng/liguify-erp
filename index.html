@@ -4032,8 +4032,10 @@ function colaEmision(tipoSel){
       : '<span class="text-amber-600 text-xs">Cliente varios (sin DNI)</span>';
     const luz = cls==='recibo' ? '⚪' : (cls==='factura' || dniOk) ? '🟢' : '🟡';
     const nombre = c ? c.nombre : (p.clasificatorioId ? '🏆 '+(clasifNombre(p.clasificatorioId)||'') : '—');
-    return `<tr class="border-t border-slate-100 hover:bg-slate-50">
-      <td class="py-2.5 px-3 text-center"><input type="checkbox" class="emChk h-4 w-4 accent-[#18324F]" data-id="${p.id}" checked onchange="emCount()"></td>
+    const _a = s => String(s??'').replace(/[&<>"]/g,' ');
+    const cliTxt = cls==='factura' ? c.razonSocial : cls==='recibo' ? '' : dniOk ? (p.contacto||c.delegado||c.nombre) : '';
+    return `<tr class="border-t border-slate-100 hover:bg-slate-50" data-club="${_a(nombre)}" data-monto="${+p.monto||0}" data-medio="${_a(p.medio)}" data-fecha="${_a(p.fecha)}" data-op="${_a(p.nroOp&&p.nroOp!=='—'?p.nroOp:'')}" data-cliente="${_a(cliTxt)}">
+      <td class="py-2.5 px-3 text-center"><input type="checkbox" class="emChk h-4 w-4 accent-[#18324F]" data-id="${p.id}" data-monto="${+p.monto||0}" data-fecha="${_a(p.fecha)}" checked onchange="emCount()"></td>
       <td class="py-2.5 px-3 text-sm">${luz} <b>${nombre}</b><div class="text-[11px] text-slate-400">${myTorneos().find(t=>+t.id===+p.torneoId)?.nombre||''}</div></td>
       <td class="py-2.5 px-3 text-right mono font-bold text-sm whitespace-nowrap">${fmt(p.monto)}</td>
       <td class="py-2.5 px-3 text-sm text-slate-600">${p.medio||'—'}</td>
@@ -4081,17 +4083,47 @@ function colaEmision(tipoSel){
       ${cola.length ? `<table class="w-full text-sm min-w-[900px]">
         <thead><tr class="text-left text-[11px] text-slate-500 uppercase bg-slate-50 border-b border-slate-200">
           <th class="py-3 px-3 text-center"><input type="checkbox" checked onchange="document.querySelectorAll('.emChk').forEach(c=>c.checked=this.checked);emCount()" class="h-4 w-4 accent-[#18324F]"></th>
-          <th class="py-3 px-3 font-semibold">Club</th><th class="py-3 px-3 font-semibold text-right">Total</th><th class="py-3 px-3 font-semibold">Medio de pago</th>
-          <th class="py-3 px-3 font-semibold">Fecha de pago</th><th class="py-3 px-3 font-semibold">N° Op.</th><th class="py-3 px-3 font-semibold">Documento</th><th class="py-3 px-3 font-semibold">Cliente</th>
+          ${[['club','Club',''],['monto','Total','text-right'],['medio','Medio de pago',''],['fecha','Fecha de pago',''],['op','N° Op.',''],['doc','Documento',''],['cliente','Cliente','']]
+            .map(([k,l,cl])=>`<th class="py-3 px-3 font-semibold ${cl} cursor-pointer select-none whitespace-nowrap hover:text-slate-700" title="Ordenar por esta columna" onclick="emSort('${k}')">${l}<span class="em-ico text-[10px] ml-1 text-slate-300" data-k="${k}">⇅</span></th>`).join('')}
         </tr></thead>
-        <tbody>${filas}</tbody></table>`
+        <tbody id="emTbody">${filas}</tbody>
+        <tfoot><tr class="bg-slate-50 border-t-2 border-slate-200 font-bold text-sm">
+          <td></td><td class="py-3 px-3" id="emSelTxt"></td><td class="py-3 px-3 text-right mono whitespace-nowrap" id="emSelTotal"></td><td colspan="5" class="py-3 px-3 text-xs font-normal text-slate-400" id="emSelDe"></td>
+        </tr></tfoot></table>`
       : `<p class="text-sm text-slate-400 text-center py-12">${(q||EM_F.desde||EM_F.hasta||EM_F.medio||EM_TIPO) ? 'No hay pagos que coincidan con los filtros.' : '🎉 No hay pagos aprobados pendientes de documento.'}</p>`}
     </div>`;
+  _emAplicarOrden();
   emCount();
 }
+// Orden por columna: reordena las filas en pantalla sin perder las casillas ni el tipo de documento elegido.
+// Es solo visual: la emisión siempre sale del pago más antiguo al más reciente.
+let EM_SORT = { key:'', dir:1 };
+function emSort(key){
+  EM_SORT = { key, dir: (EM_SORT.key===key && EM_SORT.dir===1) ? -1 : 1 };
+  _emAplicarOrden();
+}
+function _emAplicarOrden(){
+  const tb = document.getElementById('emTbody'); if(!tb) return;
+  const {key, dir} = EM_SORT;
+  document.querySelectorAll('.em-ico').forEach(ic=>{ const act = ic.dataset.k===key; ic.textContent = act ? (dir>0?'▲':'▼') : '⇅'; ic.className = 'em-ico text-[10px] ml-1 '+(act?'text-[#4F86C6]':'text-slate-300'); });
+  if(!key) return;
+  const val = r => key==='doc' ? (r.querySelector('select')?.value||'') : (r.dataset[key]||'');
+  [...tb.rows].map((r,i)=>({r,i,v:val(r)})).sort((a,b)=>{
+    let c;
+    if(key==='monto') c = (+a.v)-(+b.v);
+    else if(!a.v || !b.v) return (!a.v && !b.v) ? a.i-b.i : (!a.v ? 1 : -1);   // vacíos siempre al final
+    else c = a.v.localeCompare(b.v,'es',{numeric:true,sensitivity:'base'});
+    return (c||a.i-b.i)*dir;
+  }).forEach(x=>tb.appendChild(x.r));
+}
 function emCount(){
-  const n = document.querySelectorAll('.emChk:checked').length;
-  const t = document.getElementById('emCountTxt'); if(t) t.textContent = n ? `${n} seleccionado(s)` : '';
+  const sel = [...document.querySelectorAll('.emChk:checked')];
+  const n = sel.length, tot = sel.reduce((s,c)=>s+(+c.dataset.monto||0),0);
+  const todos = [...document.querySelectorAll('.emChk')];
+  const t = document.getElementById('emCountTxt'); if(t) t.textContent = n ? `${n} seleccionado(s) · Total ${fmt(tot)}` : '';
+  const a = document.getElementById('emSelTxt'); if(a) a.textContent = `${n} seleccionado(s)`;
+  const b2 = document.getElementById('emSelTotal'); if(b2) b2.textContent = fmt(tot);
+  const d = document.getElementById('emSelDe'); if(d) d.textContent = `de ${todos.length} en lista · ${fmt(todos.reduce((s,c)=>s+(+c.dataset.monto||0),0))}`;
   const b = document.getElementById('emBtnEmitir'); if(b) b.disabled = n===0;
 }
 // Vincular un pago con un documento YA emitido en Nubefact que no quedó
@@ -4127,7 +4159,10 @@ async function vincularComprobanteExistente(pid){
   }catch(e){ toast('No se pudo vincular: '+e.message,'error'); }
 }
 function emitirSeleccionados(){
-  EM_PENDIENTE = [...document.querySelectorAll('.emChk:checked')].map(c=>{ const id=+c.dataset.id; return {pid:id, tipo:document.getElementById('emTipo_'+id)?.value||'recibo'}; });
+  // Aunque la tabla esté ordenada por otra columna, se emite del pago más antiguo al más reciente
+  EM_PENDIENTE = [...document.querySelectorAll('.emChk:checked')]
+    .sort((a,b)=>(a.dataset.fecha||'').localeCompare(b.dataset.fecha||'') || (+a.dataset.id)-(+b.dataset.id))
+    .map(c=>{ const id=+c.dataset.id; return {pid:id, tipo:document.getElementById('emTipo_'+id)?.value||'recibo'}; });
   if(!EM_PENDIENTE.length){ toast('Selecciona al menos un pago.','error'); return; }
   const n = t => EM_PENDIENTE.filter(x=>x.tipo===t).length;
   const faltaCfg = EM_PENDIENTE.some(x=>!_docCfgOk(x.tipo));
