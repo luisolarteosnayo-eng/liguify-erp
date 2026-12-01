@@ -1330,6 +1330,35 @@ window.SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXB
         <div id="emBody"></div>
       </div>
 
+      <!-- P: Cuentas Clave (ingresos por club en el año) -->
+      <div id="p_cuentas_clave" class="screen">
+        <div class="mb-5">
+          <h1 class="text-xl font-bold">Cuentas Clave</h1>
+          <p class="text-sm text-slate-400">Total de inscripciones de cada club en todos los torneos del año. Clic en un club para ver el detalle por torneo.</p>
+        </div>
+        <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-4 mb-5 flex flex-wrap items-end gap-4">
+          <div>
+            <label class="text-xs font-semibold text-slate-500 uppercase mb-1 block">Año</label>
+            <select id="ccAnio" onchange="renderCuentasClave()" class="border border-slate-200 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-200 bg-white"></select>
+          </div>
+          <div class="flex-1 min-w-[12rem]">
+            <label class="text-xs font-semibold text-slate-500 uppercase mb-1 block">Buscar club</label>
+            <input type="text" id="ccQ" oninput="renderCuentasClave()" placeholder="Nombre del club…" class="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-200">
+          </div>
+          <button onclick="exportarCuentasClave()" class="border border-slate-200 rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50">⬇ Excel</button>
+        </div>
+        <div id="ccContent" class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto"></div>
+      </div>
+      <div id="ccModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4" onclick="if(event.target===this) closeModal('ccModal')">
+        <div class="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[85vh] flex flex-col">
+          <div class="flex items-start justify-between gap-3 p-5 border-b border-slate-100">
+            <div><h3 class="font-bold text-lg" id="ccModalTitulo"></h3><p class="text-xs text-slate-400" id="ccModalSub"></p></div>
+            <button onclick="closeModal('ccModal')" class="text-slate-400 hover:text-slate-600 text-xl leading-none">✕</button>
+          </div>
+          <div id="ccModalBody" class="p-5 overflow-auto"></div>
+        </div>
+      </div>
+
       <div id="p_rep_fechas" class="screen">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
           <div>
@@ -2998,6 +3027,7 @@ const MENU = [
       {id:'p_rep_pagos',label:'Reporte de Pagos',roles:['organizador','tesorero']},
     ]},
   {id:'p_cxc',label:'Cuentas por Cobrar',icon:'📊',roles:['organizador','tesorero']},
+  {id:'p_cuentas_clave',label:'Cuentas Clave',icon:'⭐',roles:['organizador','tesorero']},
   {id:'p_whatsapp',label:'WhatsApp · Bandeja',icon:'💬',roles:['organizador','tesorero','operador']},
   {id:'p_clubes',label:'Clubes',icon:'👥',roles:['organizador','operador']},
   {id:'p_seguridad',label:'Seguridad',icon:'🔐',roles:['organizador']},
@@ -3540,6 +3570,95 @@ function renderAdminDashboard() {
         </div>
       </td>
     </tr>`).join('');
+}
+
+// ---- REPORTE CUENTAS CLAVE ----
+// Ingreso total por club = suma de las inscripciones de sus equipos activos en los torneos del año
+// (año = el de la fecha de inicio del torneo). Clubes duplicados con el mismo nombre se suman juntos.
+let _ccRows = [];
+function _ccEsc(s){ return String(s??'').replace(/[&<>"]/g, ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch])); }
+function initCuentasClave(){
+  const sel = document.getElementById('ccAnio'); if(!sel) return;
+  const prev = sel.value;
+  const anios = [...new Set(myTorneos().map(t=>(t.inicio||'').slice(0,4)).filter(a=>/^\d{4}$/.test(a)))].sort().reverse();
+  const actual = String(new Date().getFullYear());
+  if(!anios.includes(actual)) anios.unshift(actual);
+  sel.innerHTML = anios.map(a=>`<option value="${a}">${a}</option>`).join('') + '<option value="">Todos los años</option>';
+  sel.value = (prev!=='' && anios.includes(prev)) ? prev : (prev==='' && sel.dataset.ini ? '' : actual);
+  sel.dataset.ini = '1';
+  renderCuentasClave();
+}
+function cuentasClaveRows(anio){
+  const torneos = {}; myTorneos().forEach(t=>{ if(!anio || (t.inicio||'').startsWith(anio)) torneos[t.id]=t; });
+  const map = {};
+  myEquipos().filter(e=>e.estado==='activo' && torneos[e.torneoId]).forEach(e=>{
+    const club = clubById(e.clubId); if(!club) return;
+    const key = (club.nombre||'').trim().toUpperCase().replace(/\s+/g,' ');
+    const r = map[key] = map[key] || {key, nombre:(club.nombre||'').trim(), total:0, equipos:0, porTorneo:{}};
+    const d = r.porTorneo[e.torneoId] = r.porTorneo[e.torneoId] || {torneo:torneos[e.torneoId], total:0, equipos:[]};
+    const m = +e.inscripcion||0;
+    d.total += m; d.equipos.push({cat: catById(e.catId)?.nombre || '—', monto:m});
+    r.total += m; r.equipos++;
+  });
+  return Object.values(map).map(r=>({...r, nTorneos:Object.keys(r.porTorneo).length})).sort((a,b)=>b.total-a.total);
+}
+function renderCuentasClave(){
+  const cont = document.getElementById('ccContent'); if(!cont) return;
+  const anio = document.getElementById('ccAnio')?.value || '';
+  const q = (document.getElementById('ccQ')?.value || '').trim().toUpperCase();
+  _ccRows = cuentasClaveRows(anio).filter(r=>!q || r.key.includes(q));
+  if(!_ccRows.length){ cont.innerHTML = '<p class="text-slate-400 text-sm p-6">Sin inscripciones para el filtro seleccionado.</p>'; return; }
+  const tot = _ccRows.reduce((s,r)=>s+r.total,0);
+  cont.innerHTML = `<table class="w-full text-sm">
+    <thead class="bg-slate-50 text-xs uppercase text-slate-500"><tr>
+      <th class="py-2.5 px-4 text-left font-semibold">Club</th>
+      <th class="py-2.5 px-4 text-right font-semibold">Cantidad torneos</th>
+      <th class="py-2.5 px-4 text-right font-semibold">Monto total</th>
+      <th class="py-2.5 px-4 text-right font-semibold">% del total</th>
+    </tr></thead>
+    <tbody>${_ccRows.map((r,i)=>`<tr class="border-t border-slate-100 hover:bg-blue-50 cursor-pointer" onclick="verCuentaClave(${i})" title="Ver detalle por torneo">
+      <td class="py-2.5 px-4 font-semibold text-[#18324F]">${_ccEsc(r.nombre)}</td>
+      <td class="py-2.5 px-4 text-right">${r.nTorneos}</td>
+      <td class="py-2.5 px-4 text-right font-semibold">${fmt(r.total)}</td>
+      <td class="py-2.5 px-4 text-right text-slate-500">${tot>0?(r.total/tot*100).toFixed(1):'0.0'}%</td>
+    </tr>`).join('')}</tbody>
+    <tfoot class="bg-slate-50 font-bold border-t-2 border-slate-200"><tr>
+      <td class="py-2.5 px-4">TOTAL · ${_ccRows.length} clubes</td><td></td>
+      <td class="py-2.5 px-4 text-right">${fmt(tot)}</td><td class="py-2.5 px-4 text-right">100%</td>
+    </tr></tfoot></table>`;
+}
+function verCuentaClave(i){
+  const r = _ccRows[i]; if(!r) return;
+  const anio = document.getElementById('ccAnio')?.value || '';
+  const det = Object.values(r.porTorneo).sort((a,b)=>(b.torneo.inicio||'').localeCompare(a.torneo.inicio||''));
+  document.getElementById('ccModalTitulo').textContent = r.nombre;
+  document.getElementById('ccModalSub').textContent = `${anio||'Todos los años'} · ${r.nTorneos} torneo(s) · ${r.equipos} equipo(s) inscritos`;
+  document.getElementById('ccModalBody').innerHTML = `<table class="w-full text-sm">
+    <thead class="bg-slate-50 text-xs uppercase text-slate-500"><tr>
+      <th class="py-2 px-3 text-left font-semibold">Torneo</th>
+      <th class="py-2 px-3 text-left font-semibold">Inicio</th>
+      <th class="py-2 px-3 text-left font-semibold">Categorías</th>
+      <th class="py-2 px-3 text-right font-semibold">Total inscripciones</th>
+    </tr></thead>
+    <tbody>${det.map(d=>`<tr class="border-t border-slate-100 align-top">
+      <td class="py-2 px-3 font-semibold">${_ccEsc(d.torneo.nombre)}</td>
+      <td class="py-2 px-3 text-slate-500 whitespace-nowrap">${d.torneo.inicio||'—'}</td>
+      <td class="py-2 px-3 text-xs text-slate-600">${d.equipos.map(q=>`${_ccEsc(q.cat)} <span class="text-slate-400">(${fmt(q.monto)})</span>`).join('<br>')}</td>
+      <td class="py-2 px-3 text-right font-semibold whitespace-nowrap">${fmt(d.total)}</td>
+    </tr>`).join('')}</tbody>
+    <tfoot class="bg-slate-50 font-bold border-t-2 border-slate-200"><tr><td class="py-2 px-3" colspan="3">TOTAL</td><td class="py-2 px-3 text-right">${fmt(r.total)}</td></tr></tfoot></table>`;
+  openModal('ccModal');
+}
+function exportarCuentasClave(){
+  if(!_ccRows.length){ toast('No hay datos para exportar','error'); return; }
+  if(typeof XLSX==='undefined'){ toast('No se pudo cargar el exportador de Excel','error'); return; }
+  const anio = document.getElementById('ccAnio')?.value || 'todos';
+  const res = _ccRows.map(r=>({'Club':r.nombre,'Cantidad torneos':r.nTorneos,'Monto total':+r.total.toFixed(2)}));
+  const det = _ccRows.flatMap(r=>Object.values(r.porTorneo).map(d=>({'Club':r.nombre,'Torneo':d.torneo.nombre,'Inicio':d.torneo.inicio||'','Equipos':d.equipos.length,'Total inscripciones':+d.total.toFixed(2)})));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(res), 'Cuentas Clave');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(det), 'Detalle por torneo');
+  XLSX.writeFile(wb, `Cuentas_Clave_${anio}.xlsx`);
 }
 
 // ---- REPORTE RESUMEN POR FECHA ----
@@ -4490,6 +4609,7 @@ function renderScreen(id) {
   else if(id==='p_rep_pagos') initRepPagos();
   else if(id==='p_emision') colaEmision();
   else if(id==='p_rep_fechas') initRepFechas();
+  else if(id==='p_cuentas_clave') initCuentasClave();
   else if(id==='p_rep_comisiones') initRepComisiones();
   else if(id==='p_seguridad') renderSeguridad();
   else if(id==='p_cfg_medios') renderCfgMedios();
