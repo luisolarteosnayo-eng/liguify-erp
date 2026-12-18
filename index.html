@@ -4855,15 +4855,15 @@ function renderP1Detalle() {
     }).filter(Boolean).sort((a,b)=>(b.nombre||'').localeCompare(a.nombre||'','es',{numeric:true})); // descendente
 
     catsSections = tornCats.map(tc => {
-      const equipos = myEquipos().filter(e=>e.torneoId===t.id && e.catId===tc.catId && (!e.modalidad || (e.modalidad||'')===(tc.modalidad||'')) && e.estado==='activo')
-        .sort((a,b)=>(clubById(a.clubId)?.nombre||'').localeCompare(clubById(b.clubId)?.nombre||'', 'es', {sensitivity:'base', numeric:true}));
+      const equipos = myEquipos().filter(e=>e.torneoId===t.id && e.catId===tc.catId && (!e.modalidad || (e.modalidad||'')===(tc.modalidad||'')) && (e.estado==='activo' || e.estado==='retirado'))
+        .sort((a,b)=>((a.estado==='retirado')-(b.estado==='retirado')) || (clubById(a.clubId)?.nombre||'').localeCompare(clubById(b.clubId)?.nombre||'', 'es', {sensitivity:'base', numeric:true}));
       const inscritos = equipos.filter(e=>e.estado==='activo').length;
       const pctCat = tc.aforo>0 ? Math.min(100, Math.round(inscritos/tc.aforo*100)) : 0;
       const barCol = pctCat>=100?'bg-emerald-500':pctCat>=60?'bg-blue-500':'bg-amber-500';
       const canAdd = isActivo && ['organizador','operador'].includes(S.role);   // cerrado: sin altas
       const rows = equipos.length>0 ? equipos.map(e=>{
         const club = clubById(e.clubId);
-        return `<tr class="hover:bg-blue-50 cursor-pointer ${e.estado==='inactivo'?'opacity-40':''}" onclick="openEstadoCuenta(${e.clubId},${t.id})">
+        return `<tr class="hover:bg-blue-50 cursor-pointer ${e.estado==='retirado'?'bg-rose-50':''}" onclick="openEstadoCuenta(${e.clubId},${t.id})">
           <td class="py-2.5 px-4 font-medium text-sm">
             <div class="flex items-center gap-2.5">
               ${logoClubHTML(club)}
@@ -4877,7 +4877,7 @@ function renderP1Detalle() {
           </td>
           <td class="py-2.5 px-4 text-slate-400 text-xs mono">${e.invitado ? '<span class="text-violet-400">—</span>' : (e.arbitraje>0 ? `${fmt(e.arbitraje)}×${e.fechas}` : '—')}</td>
           <td class="py-2.5 px-4 text-right mono font-bold text-sm">${e.invitado ? '<span class="text-violet-500">S/.0.00</span>' : fmt(e.inscripcion)}</td>
-          <td class="py-2.5 px-4 text-center">${badgeEquipo(e.estado)}</td>
+          <td class="py-2.5 px-4 text-center">${e.estado==='retirado' ? '<span class="text-[11px] font-extrabold tracking-wide bg-rose-600 text-white px-2.5 py-1 rounded-md">RETIRADO</span>' : badgeEquipo(e.estado)}</td>
           <td class="py-2.5 px-4 text-center text-slate-300 text-xs">→</td>
         </tr>`;
       }).join('') : `<tr><td colspan="5" class="py-5 text-center text-slate-300 text-xs">Sin equipos inscritos en esta categoría</td></tr>`;
@@ -9594,7 +9594,7 @@ function renderEstadoCuenta() {
       <td class="py-2 text-center"><span class="text-[10px] font-bold bg-slate-100 text-slate-500 px-2 py-0.5 rounded-full">${e.modalidad||'—'}</span></td>
       <td class="py-2 text-right text-xs">${e.inscripcionOriginal!=null?`<span class="mono text-slate-400 line-through mr-1">${fmt(e.inscripcionOriginal)}</span>`:''}<span class="mono font-bold text-slate-700" title="Monto retenido">${fmt(e.inscripcion)}</span><div class="text-[10px] text-slate-400">retenido</div></td>
       <td class="py-2 text-right text-slate-300 text-xs">—</td>
-      <td class="ec-noexport"></td>
+      <td class="ec-noexport py-2 text-center">${canEdit ? `<button onclick="reactivarEquipo(${e.id})" title="Volver a activar esta categoría con sus pagos" class="text-[11px] font-semibold text-emerald-700 border border-emerald-300 bg-white px-2 py-1 rounded-md hover:bg-emerald-50 whitespace-nowrap">↩ Reactivar</button>` : ''}</td>
     </tr>`;
   }).join('');
 
@@ -9825,6 +9825,33 @@ function retCount(){
   document.getElementById('retTotal').textContent = fmt(as.reduce((s,a)=>s+a.monto,0));
   if(err){ err.textContent = malo ? 'El monto asignado de cada pago marcado debe ser mayor a 0 y no superar su disponible.' : ''; err.classList.toggle('hidden', !malo); }
   if(btn) btn.disabled = !!malo;
+}
+// Reactivar una categoría retirada (el club confirmó): vuelve a ocupar cupo, recupera su inscripción
+// original y los pagos que tenía asignados vuelven a contar como abonos normales del club.
+async function reactivarEquipo(equipoId){
+  const e = S.equipos.find(x=>x.id===equipoId); if(!e || e.estado!=='retirado') return;
+  const t = S.torneos.find(x=>x.id===e.torneoId), cat = catById(e.catId);
+  if(myEquipos().some(x=>x.id!==e.id && x.clubId===e.clubId && x.torneoId===e.torneoId && x.catId===e.catId && (x.modalidad||'')===(e.modalidad||'') && (x.nombre||'')===(e.nombre||'') && x.estado==='activo')){
+    toast('El club ya tiene un equipo activo en esta categoría.','error'); return;
+  }
+  const tc = t?.cats?.find(x=>x.catId===e.catId && (!e.modalidad || (x.modalidad||'')===(e.modalidad||'')));
+  const ocupados = myEquipos().filter(x=>x.torneoId===e.torneoId && x.catId===e.catId && (!x.modalidad || (x.modalidad||'')===(tc?.modalidad||'')) && x.estado==='activo').length;
+  const lleno = tc && tc.aforo>0 && ocupados>=tc.aforo;
+  const insc = e.inscripcionOriginal!=null ? e.inscripcionOriginal : (e.inscripcion||0);
+  if(!confirm(`¿Reactivar la categoría ${cat?.nombre||''}${e.modalidad?' '+e.modalidad:''}?\n\nVuelve a participar con inscripción ${fmt(insc)} y sus pagos registrados se mantienen como abonos.`
+    + (lleno ? `\n\n⚠ La categoría ya tiene sus ${tc.aforo} cupos ocupados: quedará sobre el aforo.` : ''))) return;
+  const monto = insc + (e.arbitraje||0)*(e.fechas||0);
+  if(sbOn()){
+    try{ await SB().data.actualizarEquipo(e.id, {estado:'activo', inscripcion:insc, monto, inscripcion_original:null, retirado_at:null, retiro_pagos:null}); }
+    catch(err){ avisoNoGuardado('la reactivación de la categoría', err); return; }
+  }
+  Object.assign(e, {estado:'activo', inscripcion:insc, monto, inscripcionOriginal:null, retiradoAt:null, retiroPagos:[]});
+  renderEstadoCuenta();
+  const _prev = S.torneoSelId;
+  S.torneoSelId = _ecTorneoId;
+  renderP1Detalle();
+  S.torneoSelId = _prev;
+  toast('Categoría reactivada ✓','success');
 }
 async function confirmarRetiroEquipo(){
   const e = S.equipos.find(x=>x.id===_retEquipoId); if(!e) return;
