@@ -407,3 +407,10 @@ create table if not exists public.wsp_mensajes (id bigint generated always as id
 
 -- ---- v23: estado de seguimiento en la bandeja WhatsApp ----
 alter table public.wsp_conversaciones add column if not exists marcada text check (marcada is null or marcada in ('sin_respuesta','pago','pagara_cancha','pendiente_pago','baja'));
+
+-- v24: retiro de categorías con monto retenido
+alter table public.equipos drop constraint if exists equipos_estado_check;
+alter table public.equipos add constraint equipos_estado_check check (estado in ('activo','inactivo','retirado'));
+alter table public.equipos add column if not exists inscripcion_original numeric(12,2);
+alter table public.equipos add column if not exists retirado_at timestamptz;
+alter table public.equipos add column if not exists retiro_pagos jsonb;

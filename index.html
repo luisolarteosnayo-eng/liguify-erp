@@ -3083,6 +3083,9 @@ const myOrgId      = () => S.organizacionActual?.id || null;
 const myTorneos    = () => S.torneos.filter(t=>t.orgId===myOrgId());
 const myClubs      = () => S.clubes.filter(c=>c.orgId===myOrgId());
 const myEquipos    = () => S.equipos.filter(e=>e.orgId===myOrgId());
+// Equipo que cuenta para lo financiero: activo, o RETIRADO con monto retenido (su inscripción
+// pasa a valer lo retenido: no ocupa cupo ni participa, pero lo pagado sigue siendo ingreso del torneo).
+const eqFin = e => e.estado==='activo' || (e.estado==='retirado' && (+e.inscripcion||0)>0);
 const myPagos      = () => S.pagos.filter(p=>p.orgId===myOrgId());
 const myCategorias = () => S.categorias.filter(c=>c.orgId===myOrgId());
 const myComplejos  = () => S.complejos.filter(c=>c.orgId===myOrgId());
@@ -3119,12 +3122,12 @@ async function cambiarEstadoTorneo(id, nuevo) {
   renderTorneosList();
 }
 
-function cargosClub(id) { return myEquipos().filter(e=>+e.clubId===+id&&e.estado==='activo').reduce((s,e)=>s+(e.inscripcion||0),0); }
+function cargosClub(id) { return myEquipos().filter(e=>+e.clubId===+id&&eqFin(e)).reduce((s,e)=>s+(e.inscripcion||0),0); }
 function abonadoClub(id) { return myPagos().filter(p=>+p.clubId===+id&&p.estado==='aprobado').reduce((s,p)=>s+p.monto,0); }
 function saldoClub(id) { return cargosClub(id) - abonadoClub(id); }
 // Saldo CxC = solo inscripción − pagos aprobados, filtrado por torneo si se indica
 function saldoCxcClub(id, torneoId) {
-  const equipos = myEquipos().filter(e=>+e.clubId===+id&&e.estado==='activo'&&(!torneoId||+e.torneoId===+torneoId));
+  const equipos = myEquipos().filter(e=>+e.clubId===+id&&eqFin(e)&&(!torneoId||+e.torneoId===+torneoId));
   const insc    = equipos.reduce((s,e)=>s+(e.inscripcion||0), 0);
   const pagado  = myPagos().filter(p=>+p.clubId===+id&&p.estado==='aprobado'&&(!torneoId||+p.torneoId===+torneoId)).reduce((s,p)=>s+p.monto, 0);
   return insc - pagado;
@@ -3591,7 +3594,7 @@ function initCuentasClave(){
 function cuentasClaveRows(anio){
   const torneos = {}; myTorneos().forEach(t=>{ if(!anio || (t.inicio||'').startsWith(anio)) torneos[t.id]=t; });
   const map = {};
-  myEquipos().filter(e=>e.estado==='activo' && torneos[e.torneoId]).forEach(e=>{
+  myEquipos().filter(e=>eqFin(e) && torneos[e.torneoId]).forEach(e=>{
     const club = clubById(e.clubId); if(!club) return;
     const key = (club.nombre||'').trim().toUpperCase().replace(/\s+/g,' ');
     const r = map[key] = map[key] || {key, nombre:(club.nombre||'').trim(), total:0, equipos:0, porTorneo:{}};
@@ -6564,9 +6567,9 @@ function torneoFinancials(t) {
   // Datos reales siempre; solo un torneo cerrado CON snapshot guardado (demo/legado) usa el snapshot.
   // Cerrar un torneo no debe alterar sus valores: ya se jugó y sus equipos/pagos siguen en la BD.
   if(t.estado !== 'cerrado' || !t.snap) {
-    const equipos   = equiposByTorneo(t.id).filter(e=>e.estado==='activo');
+    const equipos   = equiposByTorneo(t.id).filter(eqFin);   // incluye retirados con monto retenido
     const totalInsc = equipos.reduce((s,e)=>s+(e.inscripcion||0), 0);
-    const totalArb  = equipos.reduce((s,e)=>s+(e.arbitraje||0)*(e.fechas||0), 0);
+    const totalArb  = equipos.filter(e=>e.estado==='activo').reduce((s,e)=>s+(e.arbitraje||0)*(e.fechas||0), 0);
     const clubIds   = [...new Set(equipos.map(e=>e.clubId))];
     const enTorneo  = p => +p.torneoId===+t.id && clubIds.includes(+p.clubId||p.clubId);
     // 3 estados del dinero: recaudado (aprobado) · pendiente de aprobar · pendiente de cobro
@@ -8168,10 +8171,10 @@ async function bwDescargarTodas(){
 function cxcRows() {
   const hoy = new Date().toISOString().slice(0,10);
   return myClubs().flatMap(c => {
-    const torneoIds = [...new Set(myEquipos().filter(e=>+e.clubId===+c.id&&e.estado==='activo').map(e=>e.torneoId))];
+    const torneoIds = [...new Set(myEquipos().filter(e=>+e.clubId===+c.id&&eqFin(e)).map(e=>e.torneoId))];
     return torneoIds.flatMap(tid => {
       const torneo  = myTorneos().find(t=>+t.id===+tid) || S.torneos.find(t=>+t.id===+tid);
-      const equipos = myEquipos().filter(e=>+e.clubId===+c.id&&+e.torneoId===+tid&&e.estado==='activo');
+      const equipos = myEquipos().filter(e=>+e.clubId===+c.id&&+e.torneoId===+tid&&eqFin(e));
       const insc    = equipos.reduce((s,e)=>s+(e.inscripcion||0), 0);
       const pagado  = myPagos().filter(p=>+p.clubId===+c.id&&+p.torneoId===+tid&&p.estado!=='rechazado').reduce((s,p)=>s+p.monto, 0);
       const deuda   = insc - pagado;
@@ -9030,14 +9033,14 @@ function abrirCxcClub(clubId) {
     `Contacto: ${club?.delegado || '—'}  ·  Tel: ${club?.telefono || '—'}`;
 
   // Torneos donde el club tiene equipos activos
-  const torneoIds = [...new Set(myEquipos().filter(e=>e.clubId===clubId&&e.estado==='activo').map(e=>e.torneoId))];
+  const torneoIds = [...new Set(myEquipos().filter(e=>e.clubId===clubId&&eqFin(e)).map(e=>e.torneoId))];
 
   // Calcular deuda total real
   let totalDeuda = 0;
   const seccionesHtml = torneoIds.map(tId => {
     const torneo   = myTorneos().find(t=>t.id===tId) || S.torneos.find(t=>t.id===tId);
     const esquema  = torneo?.esquema || 'inscripcion_arbitraje';
-    const equipos  = myEquipos().filter(e=>e.clubId===clubId&&e.torneoId===tId&&e.estado==='activo');
+    const equipos  = myEquipos().filter(e=>e.clubId===clubId&&e.torneoId===tId&&eqFin(e));
     const totalInsc = equipos.reduce((s,e)=>s+(e.inscripcion||0), 0);
     const aprobado  = myPagos().filter(p=>p.clubId===clubId&&p.torneoId===tId&&p.estado==='aprobado').reduce((s,p)=>s+p.monto, 0);
     const pendiente = myPagos().filter(p=>p.clubId===clubId&&p.torneoId===tId&&p.estado==='pendiente').reduce((s,p)=>s+p.monto, 0);
@@ -9494,7 +9497,9 @@ function renderEstadoCuenta() {
       if(ca!==cb) return cb.localeCompare(ca, undefined, {numeric:true});
       return (a.modalidad||'').localeCompare(b.modalidad||'');
     });
-  const totalInsc = equipos.reduce((s,e)=>s+(e.inscripcion||0), 0);
+  // Categorías retiradas: no participan, pero su monto retenido sigue cargado al club
+  const retirados = myEquipos().filter(e=>e.clubId===_ecClubId && e.torneoId===_ecTorneoId && e.estado==='retirado');
+  const totalInsc = equipos.reduce((s,e)=>s+(e.inscripcion||0), 0) + retirados.reduce((s,e)=>s+(e.inscripcion||0), 0);
   const pagosClub = myPagos().filter(p=>p.clubId===_ecClubId && p.torneoId===_ecTorneoId);
   const recaudado = pagosClub.filter(p=>p.estado!=='rechazado').reduce((s,p)=>s+p.monto, 0);
   const pendiente = Math.max(0, totalInsc - recaudado);
@@ -9541,7 +9546,7 @@ function renderEstadoCuenta() {
   document.getElementById('ec_btn_guardar').style.display = canEdit ? '' : 'none';
 
   // ---- Tabla categorías activas ----
-  document.getElementById('ec_cats_tbody').innerHTML = equipos.length>0 ? equipos.map(e=>{
+  document.getElementById('ec_cats_tbody').innerHTML = (equipos.length>0 ? equipos.map(e=>{
     const cat = myCategorias().find(c=>c.id===e.catId);
     const tc  = torneo.cats?.find(x=>x.catId===e.catId && (!e.modalidad || (x.modalidad||'')===(e.modalidad||'')));
     const nombreEquipo = e.nombre || club.nombre;
@@ -9575,12 +9580,23 @@ function renderEstadoCuenta() {
       </td>
       ${arbCell}
       <td class="ec-noexport py-2 text-center">
-        <button onclick="ecInactivar(${e.id})" title="Inactivar equipo"
+        <button onclick="ecInactivar(${e.id})" title="Retirar categoría del torneo"
           class="text-slate-300 hover:text-rose-400 text-xs px-1">✕</button>
       </td>
     </tr>`;
   }).join('')
-  : `<tr><td colspan="6" class="py-6 text-center text-slate-300 text-sm">Sin categorías activas inscritas.</td></tr>`;
+  : `<tr><td colspan="6" class="py-6 text-center text-slate-300 text-sm">Sin categorías activas inscritas.</td></tr>`)
+  + retirados.map(e=>{
+    const cat = myCategorias().find(c=>c.id===e.catId);
+    return `<tr class="bg-slate-50/70">
+      <td class="py-2 pr-2 text-xs text-slate-500">${e.nombre || club.nombre} <span class="ml-1 text-[9px] font-bold bg-slate-200 text-slate-600 px-1.5 py-0.5 rounded-full">RETIRADO</span></td>
+      <td class="py-2 text-sm text-slate-500">${cat?.nombre||'—'}</td>
+      <td class="py-2 text-center"><span class="text-[10px] font-bold bg-slate-100 text-slate-500 px-2 py-0.5 rounded-full">${e.modalidad||'—'}</span></td>
+      <td class="py-2 text-right text-xs">${e.inscripcionOriginal!=null?`<span class="mono text-slate-400 line-through mr-1">${fmt(e.inscripcionOriginal)}</span>`:''}<span class="mono font-bold text-slate-700" title="Monto retenido">${fmt(e.inscripcion)}</span><div class="text-[10px] text-slate-400">retenido</div></td>
+      <td class="py-2 text-right text-slate-300 text-xs">—</td>
+      <td class="ec-noexport"></td>
+    </tr>`;
+  }).join('');
 
   // ---- Tabla pagos ----
   const badgePago = st => st==='aprobado'
@@ -9731,7 +9747,7 @@ function ecEditarMonto(equipoId, campo, valor) {
   }
   // Refrescar solo los KPIs y totales sin cerrar el modal
   const torneo    = S.torneos.find(t=>t.id===_ecTorneoId);
-  const equipos   = myEquipos().filter(x=>x.clubId===_ecClubId && x.torneoId===_ecTorneoId && x.estado==='activo');
+  const equipos   = myEquipos().filter(x=>x.clubId===_ecClubId && x.torneoId===_ecTorneoId && eqFin(x));
   const totalInsc = equipos.reduce((s,x)=>s+(x.inscripcion||0), 0);
   const pagosClub = myPagos().filter(p=>p.clubId===_ecClubId && p.torneoId===_ecTorneoId);
   const recaudado = pagosClub.filter(p=>p.estado==='aprobado').reduce((s,p)=>s+p.monto,0);
@@ -9746,26 +9762,96 @@ function ecEditarMonto(equipoId, campo, valor) {
 function ecInactivar(equipoId) {
   const e = S.equipos.find(x=>x.id===equipoId);
   if(!e) return;
-  if(!confirm('¿Inactivar este equipo? Se conserva el historial de pagos.')) return;
-  e.estado = 'inactivo';
+  abrirRetiroEquipo(equipoId);
+}
+
+// ---- RETIRO DE CATEGORÍA CON MONTO RETENIDO ----
+// La categoría deja de participar y libera su cupo, pero los pagos que se le asignan quedan
+// registrados: su inscripción pasa a valer el monto retenido y sigue siendo ingreso del torneo.
+// Los pagos no asignados siguen aplicándose a las categorías que continúan.
+let _retEquipoId = null;
+function _retDisponible(p, exceptoEquipoId){
+  const usado = myEquipos().filter(x=>x.estado==='retirado' && x.id!==exceptoEquipoId)
+    .reduce((s,x)=>s+(x.retiroPagos||[]).filter(a=>+a.pago_id===+p.id).reduce((a,b)=>a+(+b.monto||0),0),0);
+  return Math.max(0, +(p.monto-usado).toFixed(2));
+}
+function abrirRetiroEquipo(equipoId){
+  const e = S.equipos.find(x=>x.id===equipoId); if(!e) return;
+  _retEquipoId = equipoId;
+  const club = clubById(e.clubId), cat = catById(e.catId);
+  const otras = myEquipos().filter(x=>x.clubId===e.clubId && x.torneoId===e.torneoId && x.estado==='activo' && x.id!==e.id).length;
+  const pagos = myPagos().filter(p=>p.clubId===e.clubId && p.torneoId===e.torneoId && p.estado==='aprobado')
+    .map(p=>({p, disp:_retDisponible(p, e.id)})).filter(x=>x.disp>0).sort((a,b)=>(a.p.fecha||'').localeCompare(b.p.fecha||''));
+  let m = document.getElementById('retiroModal');
+  if(!m){ m = document.createElement('div'); m.id='retiroModal'; m.className='hidden fixed inset-0 bg-slate-900/60 flex items-center justify-center p-4'; m.style.zIndex='1000'; document.body.appendChild(m); }
+  m.innerHTML = `<div class="bg-white rounded-2xl shadow-xl w-full max-w-xl max-h-[90vh] flex flex-col" data-nosort>
+    <div class="p-5 border-b border-slate-100">
+      <h3 class="font-bold text-lg">Retirar categoría del torneo</h3>
+      <p class="text-sm text-slate-500 mt-0.5"><b>${e.nombre||club?.nombre||''}</b> · ${cat?.nombre||'—'}${e.modalidad?' · '+e.modalidad:''} · inscripción ${fmt(e.inscripcion)}</p>
+    </div>
+    <div class="p-5 overflow-auto">
+      <p class="text-xs text-slate-500 mb-3">La categoría deja de participar y su cupo se libera. Marca los pagos aprobados que corresponden a esta categoría: ese monto queda <b>retenido</b> como ingreso del torneo y la categoría ya no genera deuda.${otras?` Los pagos no marcados siguen aplicándose a las otras ${otras} categoría(s) del club.`:''}</p>
+      ${pagos.length ? `<table class="w-full text-sm"><thead><tr class="text-left text-[11px] uppercase text-slate-500 border-b border-slate-200">
+          <th class="py-2 w-8"></th><th class="py-2">Fecha</th><th class="py-2">Medio</th><th class="py-2">N° Op.</th><th class="py-2 text-right">Disponible</th><th class="py-2 text-right">Asignar</th></tr></thead>
+        <tbody>${pagos.map(({p,disp})=>`<tr class="border-b border-slate-100">
+          <td class="py-2"><input type="checkbox" class="retChk h-4 w-4 accent-[#18324F]" data-id="${p.id}" ${otras?'':'checked'} onchange="retCount()"></td>
+          <td class="py-2 text-xs whitespace-nowrap">${p.fecha||'—'}</td><td class="py-2 text-xs">${p.medio||'—'}</td><td class="py-2 text-xs mono">${p.nroOp||'—'}</td>
+          <td class="py-2 text-right mono text-xs">${fmt(disp)}${disp<p.monto?`<div class="text-[10px] text-slate-400">de ${fmt(p.monto)}</div>`:''}</td>
+          <td class="py-2 text-right"><input type="number" class="retMonto w-24 border border-slate-200 rounded px-2 py-1 text-xs mono text-right" data-id="${p.id}" data-max="${disp}" value="${disp}" min="0" max="${disp}" step="0.01" oninput="retCount()"></td>
+        </tr>`).join('')}</tbody></table>`
+      : '<p class="text-sm text-slate-400 py-4 text-center">El club no tiene pagos aprobados disponibles en este torneo. La categoría se retira sin monto retenido.</p>'}
+      <div class="mt-4 flex items-center justify-between bg-slate-50 rounded-lg px-4 py-3">
+        <span class="text-sm font-semibold text-slate-600">Monto retenido</span><span id="retTotal" class="mono font-bold text-lg"></span>
+      </div>
+      <p id="retErr" class="text-xs text-rose-600 mt-2 hidden"></p>
+    </div>
+    <div class="p-4 border-t border-slate-100 flex justify-end gap-2">
+      <button onclick="closeModal('retiroModal')" class="px-4 py-2 text-sm font-semibold text-slate-600 border border-slate-200 rounded-lg hover:bg-slate-50">Cancelar</button>
+      <button id="retBtn" onclick="confirmarRetiroEquipo()" class="px-4 py-2 text-sm font-semibold text-white bg-rose-600 rounded-lg hover:bg-rose-700 disabled:opacity-40">Retirar categoría</button>
+    </div></div>`;
+  openModal('retiroModal');
+  retCount();
+}
+function _retAsignaciones(){
+  return [...document.querySelectorAll('#retiroModal .retChk:checked')].map(c=>{
+    const inp = document.querySelector(`#retiroModal .retMonto[data-id="${c.dataset.id}"]`);
+    return {pago_id:+c.dataset.id, monto:+(parseFloat(inp.value)||0).toFixed(2), max:+inp.dataset.max};
+  });
+}
+function retCount(){
+  const as = _retAsignaciones();
+  const malo = as.find(a=>a.monto<=0 || a.monto>a.max+0.001);
+  const err = document.getElementById('retErr'), btn = document.getElementById('retBtn');
+  document.getElementById('retTotal').textContent = fmt(as.reduce((s,a)=>s+a.monto,0));
+  if(err){ err.textContent = malo ? 'El monto asignado de cada pago marcado debe ser mayor a 0 y no superar su disponible.' : ''; err.classList.toggle('hidden', !malo); }
+  if(btn) btn.disabled = !!malo;
+}
+async function confirmarRetiroEquipo(){
+  const e = S.equipos.find(x=>x.id===_retEquipoId); if(!e) return;
+  const as = _retAsignaciones();
+  if(as.some(a=>a.monto<=0 || a.monto>a.max+0.001)) return;
+  const retenido = +as.reduce((s,a)=>s+a.monto,0).toFixed(2);
+  const original = e.inscripcion||0;
+  const retiroPagos = as.map(a=>({pago_id:a.pago_id, monto:a.monto}));
+  const ahora = new Date().toISOString();
+  const btn = document.getElementById('retBtn'); if(btn) btn.disabled = true;
+  if(sbOn()){
+    try{
+      await SB().data.actualizarEquipo(e.id, {estado:'retirado', inscripcion:retenido, monto:retenido, inscripcion_original:original, retirado_at:ahora, retiro_pagos:retiroPagos});
+    }catch(err){
+      if(btn) btn.disabled = false;
+      avisoNoGuardado('el retiro de la categoría', err);
+      return;
+    }
+  }
+  Object.assign(e, {estado:'retirado', inscripcion:retenido, monto:retenido, inscripcionOriginal:original, retiradoAt:ahora, retiroPagos});
+  closeModal('retiroModal');
   renderEstadoCuenta();
   const _prev = S.torneoSelId;
   S.torneoSelId = _ecTorneoId;
   renderP1Detalle();
   S.torneoSelId = _prev;
-  toast('Equipo inactivado.');
-  if(sbOn()) {
-    SB().data.actualizarEquipo(equipoId, {estado:'inactivo'})
-      .then(()=>toast('Equipo inactivado ✓', 'success'))
-      .catch(err=>{
-        e.estado='activo';
-        renderEstadoCuenta();
-        S.torneoSelId = _ecTorneoId;
-        renderP1Detalle();
-        S.torneoSelId = _prev;
-        toast('⚠ Error al guardar: '+err.message,'error');
-      });
-  }
+  toast(retenido>0 ? `Categoría retirada · ${fmt(retenido)} retenido ✓` : 'Categoría retirada ✓', 'success');
 }
 
 function abrirAgregarCatEC() {
@@ -10064,7 +10150,7 @@ async function sbHydrate(){
   const catsByT = {};
   (d.torneo_categorias||[]).forEach(tc=>{ (catsByT[tc.torneo_id] = catsByT[tc.torneo_id]||[]).push({catId:tc.cat_id,nombre:catNombre(tc.cat_id),modalidad:tc.modalidad,aforo:tc.aforo,fechas:tc.fechas,inscripcion:_num(tc.inscripcion),arbitraje:_num(tc.arbitraje),comision:_num(tc.comision)}); });
   S.torneos = (d.torneos||[]).map(t=>({id:t.id,nombre:t.nombre,sede:t.sede,esquema:t.esquema,estado:t.estado,inicio:t.inicio,fin:t.fin,fechaVenc:t.fecha_venc,label:t.label,headerUrl:t.header_url,bienvenidaUrl:t.bienvenida_url,bienvenidaCfg:t.bienvenida_cfg||null,condiciones:t.condiciones,snap:t.snap,orgId:t.org_id,cats:catsByT[t.id]||[]}));
-  S.equipos = (d.equipos||[]).map(e=>({id:e.id,torneoId:e.torneo_id,clubId:e.club_id,catId:e.cat_id,modalidad:e.modalidad||'',nombre:e.nombre,contacto:e.contacto||'',contactoTelefono:e.contacto_telefono||'',inscripcion:_num(e.inscripcion),arbitraje:_num(e.arbitraje),fechas:e.fechas,monto:_num(e.monto),invitado:e.invitado||false,estado:e.estado,createdBy:e.created_by,clasificatorioId:e.clasificatorio_id,clasifPrecio:_num(e.clasif_precio),orgId:e.org_id}));
+  S.equipos = (d.equipos||[]).map(e=>({id:e.id,torneoId:e.torneo_id,clubId:e.club_id,catId:e.cat_id,modalidad:e.modalidad||'',nombre:e.nombre,contacto:e.contacto||'',contactoTelefono:e.contacto_telefono||'',inscripcion:_num(e.inscripcion),arbitraje:_num(e.arbitraje),fechas:e.fechas,monto:_num(e.monto),invitado:e.invitado||false,estado:e.estado,createdBy:e.created_by,clasificatorioId:e.clasificatorio_id,clasifPrecio:_num(e.clasif_precio),inscripcionOriginal:e.inscripcion_original!=null?_num(e.inscripcion_original):null,retiradoAt:e.retirado_at||null,retiroPagos:e.retiro_pagos||[],orgId:e.org_id}));
   S.prospectos = (d.prospectos||[]).map(p=>({id:p.id,torneoId:p.torneo_id,clubId:p.club_id,clubNombre:p.club_nombre,catIds:p.cat_ids||[],delegado:p.delegado,telefono:p.telefono,nota:p.nota,createdBy:p.created_by,orgId:p.org_id}));
   S.pagos = (d.pagos||[]).map(p=>({id:p.id,torneoId:p.torneo_id,clubId:p.club_id,clasificatorioId:p.clasificatorio_id,contacto:p.contacto||'',monto:_num(p.monto),medio:p.medio,fecha:p.fecha,nroOp:p.nro_op,desc:p.descripcion,voucherUrl:p.voucher_url,estado:p.estado,motivo:p.motivo,op:'',createdBy:p.created_by,regEn:p.created_at,procPor:'',procEn:p.processed_at,orgId:p.org_id,
     docSolicitado:p.doc_solicitado||'boleta',docTipo:p.doc_tipo||null,docSerie:p.doc_serie||null,docNumero:p.doc_numero?+p.doc_numero:null,docPdfUrl:p.doc_pdf_url||null,docXmlUrl:p.doc_xml_url||null,sunatEstado:p.sunat_estado||null,sunatError:p.sunat_error||null,emitidoAt:p.emitido_at||null}));
